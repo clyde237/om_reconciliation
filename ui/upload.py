@@ -6,7 +6,7 @@ from pathlib import Path
 import streamlit as st
 
 from src.matching import ControleMensuel
-from src.normalization.amounts import format_amount
+from src.normalization.amounts import ZERO, format_amount
 from src.readers import EncaissementsReader, MomoReader, OMReader, fusionner_lectures
 from ui import session
 from ui.components import render_header
@@ -67,10 +67,11 @@ def render_upload_view():
     with colonne_om:
         st.subheader("2. Relevé Orange Money")
         fichiers_om = st.file_uploader(
-            "Relevés Orange Money (jusqu'à 30 fichiers mensuels)",
+            "Relevés Orange Money (jusqu'à 30 fichiers, optionnel si MoMo fourni)",
             type=["xlsx", "xls"],
             accept_multiple_files=True,
             key="upload_om",
+            help="Permet de vérifier les flux Orange Money et, avec MoMo, de détecter les inversions de saisie.",
         )
         if fichiers_om:
             st.caption(f"{len(fichiers_om)} relevé(s) OM sélectionné(s)")
@@ -78,33 +79,41 @@ def render_upload_view():
     with colonne_momo:
         st.subheader("3. Relevé MTN MoMo")
         fichiers_momo = st.file_uploader(
-            "Relevés MTN Mobile Money (jusqu'à 30 fichiers, optionnel)",
+            "Relevés MTN Mobile Money (jusqu'à 30 fichiers, optionnel si OM fourni)",
             type=["xlsx", "xls"],
             accept_multiple_files=True,
             key="upload_momo",
-            help="Permet de vérifier les flux MoMo et de détecter les inversions de saisie de l'opérateur (OM ➔ MoMo).",
+            help="Permet de vérifier les flux MoMo et, avec OM, de détecter les inversions de saisie de l'opérateur (OM ➔ MoMo).",
         )
         if fichiers_momo:
             st.caption(f"{len(fichiers_momo)} relevé(s) MoMo sélectionné(s)")
 
     st.markdown("---")
 
+    nb_om = len(fichiers_om or [])
+    nb_momo = len(fichiers_momo or [])
+
     manquants = []
     if not journaux:
         manquants.append("au moins un journal des encaissements (ou une archive ZIP)")
-    if not fichiers_om:
-        manquants.append("le relevé Orange Money")
-    if len(fichiers_om) > MAX_RELEVES:
-        manquants.append(f"au maximum {MAX_RELEVES} relevés Orange Money")
-    if len(fichiers_momo) > MAX_RELEVES:
-        manquants.append(f"au maximum {MAX_RELEVES} relevés MoMo")
+    if not fichiers_om and not fichiers_momo:
+        manquants.append("au moins un relevé (Orange Money ou MTN MoMo)")
+
+    depassements = []
+    if nb_om > MAX_RELEVES:
+        depassements.append(f"au maximum {MAX_RELEVES} relevés Orange Money")
+    if nb_momo > MAX_RELEVES:
+        depassements.append(f"au maximum {MAX_RELEVES} relevés MoMo")
+
     if manquants:
         st.info(f"Il manque {' et '.join(manquants)} pour lancer le contrôle.")
+    if depassements:
+        st.warning(f"Limite dépassée : veuillez sélectionner {' et '.join(depassements)}.")
 
     if st.button(
         "🚀 Lancer l'analyse et le rapprochement",
         type="primary",
-        disabled=bool(manquants),
+        disabled=bool(manquants or depassements),
     ):
         _lancer(journaux, fichiers_om, fichiers_momo)
 
@@ -134,7 +143,7 @@ def _lire_releves(fichiers, lecteur, libelle: str):
     return releve
 
 
-def _lancer(journaux, fichiers_om, fichiers_momo=None) -> None:
+def _lancer(journaux, fichiers_om=None, fichiers_momo=None) -> None:
     with st.status("Contrôle en cours…", expanded=True) as etat:
         try:
             fichiers_extraits = _deballer_journaux(journaux)
@@ -163,16 +172,22 @@ def _lancer(journaux, fichiers_om, fichiers_momo=None) -> None:
             for nom, motif in illisibles:
                 st.warning(f"{nom} ignoré — {motif}")
 
-            st.write("Lecture des relevés Orange Money…")
-            releve_om = _lire_releves(fichiers_om, OMReader, "Orange Money")
-            st.write(f"{len(releve_om.comptes)} compte(s) OM")
+            releve_om = None
+            if fichiers_om:
+                st.write("Lecture des relevés Orange Money…")
+                releve_om = _lire_releves(fichiers_om, OMReader, "Orange Money")
+                st.write(f"{len(releve_om.comptes)} compte(s) OM")
 
             releve_momo = None
             if fichiers_momo:
                 st.write("Lecture des relevés MTN Mobile Money…")
                 releve_momo = _lire_releves(fichiers_momo, MomoReader, "MoMo")
 
-            st.write("Rapprochement combiné en cours…")
+            st.write(
+                "Rapprochement combiné en cours…"
+                if releve_om and releve_momo
+                else "Rapprochement en cours…"
+            )
             mensuel = ControleMensuel().run(lectures, releve_om, releve_momo=releve_momo)
             session.enregistrer(lectures, releve_om, mensuel, releve_momo=releve_momo)
 
@@ -208,49 +223,61 @@ def _rapport_import() -> None:
         jours = ", ".join(jour.strftime("%d/%m/%Y") for jour in mensuel.hors_releve)
         st.warning(f"Journaux hors des relevés déposés : {jours}.")
 
-    nb_cols = 3 if releve_momo else 2
+    nb_cols = 1 + (1 if releve_om else 0) + (1 if releve_momo else 0)
     cols = st.columns(nb_cols)
 
     with cols[0]:
         st.markdown("**Journaux des encaissements**")
         journaux = session.journaux()
-        total_om_lu = sum((lecture.total_om for lecture in journaux), 0)
-        total_momo_lu = sum((lecture.total_momo for lecture in journaux), 0)
+        total_om_lu = sum((lecture.total_om for lecture in journaux), ZERO)
+        total_momo_lu = sum((lecture.total_momo for lecture in journaux), ZERO)
         st.write(
             f"- {len(journaux)} journal/journaux lu(s)\n"
             f"- {sum(len(l.mouvements) for l in journaux)} mouvement(s) mobile money\n"
             f"- total Orange Money : {format_amount(total_om_lu)} FCFA\n"
             f"- total MTN MoMo : {format_amount(total_momo_lu)} FCFA"
         )
-        ecarts = [l for l in journaux if l.ecart_au_recapitulatif()]
-        if ecarts:
+        ecarts_om = [l for l in journaux if releve_om and l.ecart_au_recapitulatif()]
+        ecarts_momo = [l for l in journaux if releve_momo and l.ecart_au_recapitulatif_momo()]
+        if ecarts_om:
             st.warning(
                 "Écart avec le récapitulatif (OM) : "
                 + ", ".join(
                     f"{l.source} (écart {format_amount(l.ecart_au_recapitulatif())})"
-                    for l in ecarts
+                    for l in ecarts_om
                 )
             )
-        else:
-            st.caption("Chaque journal est conforme au récapitulatif OM qu'il annonce.")
+        if ecarts_momo:
+            st.warning(
+                "Écart avec le récapitulatif (MoMo) : "
+                + ", ".join(
+                    f"{l.source} (écart {format_amount(l.ecart_au_recapitulatif_momo())})"
+                    for l in ecarts_momo
+                )
+            )
+        if not ecarts_om and not ecarts_momo:
+            st.caption("Chaque journal est conforme au récapitulatif qu'il annonce.")
 
-    with cols[1]:
-        st.markdown("**Relevé Orange Money**")
-        st.write(
-            f"- {releve_om.lot.resume()}\n"
-            f"- {len(releve_om.commissions)} ligne(s) de commission isolée(s)\n"
-            f"- période déclarée : "
-            f"{releve_om.periode_declaree.libelle if releve_om.periode_declaree else 'non indiquée'}"
-        )
-        with st.expander(f"{len(releve_om.comptes)} sous-relevé(s)"):
-            for compte in releve_om.comptes:
-                nombre = sum(1 for t in releve_om.transactions if t.compte_agent == compte.numero)
-                st.caption(f"{compte.numero} — {compte.point_de_vente} ({nombre} transactions)")
+    col_idx = 1
+    if releve_om:
+        with cols[col_idx]:
+            st.markdown("**Relevé Orange Money**")
+            st.write(
+                f"- {releve_om.lot.resume()}\n"
+                f"- {len(releve_om.commissions)} ligne(s) de commission isolée(s)\n"
+                f"- période déclarée : "
+                f"{releve_om.periode_declaree.libelle if releve_om.periode_declaree else 'non indiquée'}"
+            )
+            with st.expander(f"{len(releve_om.comptes)} sous-relevé(s)"):
+                for compte in releve_om.comptes:
+                    nombre = sum(1 for t in releve_om.transactions if t.compte_agent == compte.numero)
+                    st.caption(f"{compte.numero} — {compte.point_de_vente} ({nombre} transactions)")
+        col_idx += 1
 
-    if releve_momo and nb_cols == 3:
-        with cols[2]:
+    if releve_momo:
+        with cols[col_idx]:
             st.markdown("**Relevé MTN MoMo**")
-            total_momo = sum((t.montant for t in releve_momo.transactions), 0)
+            total_momo = sum((t.montant for t in releve_momo.transactions), ZERO)
             st.write(
                 f"- {releve_momo.lot.resume()}\n"
                 f"- total paiements : {format_amount(total_momo)} FCFA\n"
