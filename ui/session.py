@@ -50,7 +50,7 @@ def reinitialiser() -> None:
 
 def enregistrer(
     journaux: list[LectureEncaissements],
-    releve: LectureOM,
+    releve: Optional[LectureOM],
     mensuel: ResultatMensuel,
     releve_momo: Optional[LectureOM] = None,
 ) -> None:
@@ -141,7 +141,7 @@ def erreur() -> Optional[str]:
 
 def signaler_erreur(message: str) -> None:
     st.session_state[CLE_ERREUR] = message
-    for cle in (CLE_JOURNAUX, CLE_RELEVE, CLE_MENSUEL, CLE_JOURNEE):
+    for cle in (CLE_JOURNAUX, CLE_RELEVE, CLE_RELEVE_MOMO, CLE_MENSUEL, CLE_JOURNEE):
         st.session_state.pop(cle, None)
 
 
@@ -151,6 +151,6 @@ def exige_un_controle(quoi: str = "ce rapprochement") -> Optional[ResultatRappro
     if courant is None:
         st.info(
             f"Aucun contrôle n'a encore été lancé. Importez les journaux des encaissements et "
-            f"le relevé Orange Money dans **Importation & Données** pour obtenir {quoi}."
+            f"au moins un relevé (Orange Money ou MTN MoMo) dans **Importation & Données** pour obtenir {quoi}."
         )
     return courant

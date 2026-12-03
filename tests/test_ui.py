@@ -190,3 +190,125 @@ def test_upload_avec_archive_zip(tmp_path):
     contenu = _texte(app)
     assert "2 journée(s) contrôlée(s)" in contenu
 
+
+def _classeur_octets(wb) -> bytes:
+    import io
+
+    tampon = io.BytesIO()
+    wb.save(tampon)
+    return tampon.getvalue()
+
+
+def _journal_mixte_bytes(jour_str: str = "15/05/2026") -> bytes:
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws["B1"] = f"Journal des encaissements\nPériode du {jour_str} au {jour_str}\nHOTEL EXEMPLE SA"
+    ws.append([])
+    ws.append(["Mouvement", "Total", "Orange Money", "MTN Mobile Money"])
+    ws.append(["Réservation N°1001 ALICE Arrhes", 25000, 25000, None])
+    ws.append(["Réservation N°1002 BOB Arrhes", 35000, None, 35000])
+    ws.append(["TOTAL PERIODE *", 60000, 25000, 35000])
+    return _classeur_octets(wb)
+
+
+def _releve_momo_bytes(jour_str: str = "15/05/2026") -> bytes:
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "CPTE BUSINESS"
+    ws.append(["Date", "Status", "Type", "From", "From Name", "To", "Amount"])
+    ws.append([f"{jour_str} 10:00:00", "Successful", "Payment", "237670000001", "BOB", "FRI:83588336/MM", 35000])
+    return _classeur_octets(wb)
+
+
+def _releve_om_bytes(jour_str: str = "15/05/2026") -> bytes:
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Channel User Transaction Report"
+    ws.append(["Début de Période :", None, None, "01/05/2026"])
+    ws.append(["Fin de Période :", None, None, "31/05/2026"])
+    ws.append(["Compte Orange Money :", None, None, "600000001"])
+    ws.append(["Coordonnées entrepris", None, None, "POINT DE VENTE"])
+    ws.append(["Contact chez le client :", None, None, "USSD - 600000001 RELEVE MAI 2026"])
+    ws.append([None, None, None, None, "Opération", None, None, None, "Agent", None, None,
+               "Correspondant", None, "Montant (XAF)", None, "Commissions (XAF)"])
+    ws.append(["N°", "Date", "Heure", "Référence", "Service", "Paiement", "Statut", "Mode",
+               "N° de Compte", "Wallet", "N° Pseudo", "N° de Compte", "Wallet",
+               "Débit", "Crédit", "Compte: 600000001", "Sous-réseau"])
+    ws.append([1, jour_str, "09:30:00", "MP260515.0930.A00001",
+               "Merchant Payment", "Transaction", "Succès", "USSD",
+               "600000001", "Normal", None, "690000001", "Normal", None, 25000, 0, -250])
+    return _classeur_octets(wb)
+
+
+def test_upload_bouton_desactive_sans_aucun_releve():
+    """Sans relevé OM ni relevé MoMo, le bouton reste désactivé même avec un journal."""
+    app = AppTest.from_file(str(RACINE / "app.py"), default_timeout=30).run()
+    app.sidebar.radio[0].set_value("📥 Importation & Données").run()
+    app.file_uploader(key="upload_encaissements").upload(
+        "journal_15-05.xlsx", _journal_mixte_bytes()
+    ).run()
+
+    assert not app.exception
+    btn = [b for b in app.button if "Lancer" in b.label][0]
+    assert btn.disabled
+    assert "Orange Money ou MTN MoMo" in _texte(app)
+
+
+def test_upload_avec_momo_seul_sans_om():
+    """Le contrôle démarre et aboutit avec uniquement le relevé MTN MoMo (sans OM)."""
+    app = AppTest.from_file(str(RACINE / "app.py"), default_timeout=30).run()
+    app.sidebar.radio[0].set_value("📥 Importation & Données").run()
+
+    app.file_uploader(key="upload_encaissements").upload(
+        "journal_15-05.xlsx", _journal_mixte_bytes()
+    ).run()
+    app.file_uploader(key="upload_momo").upload(
+        "releve_momo.xlsx", _releve_momo_bytes()
+    ).run()
+
+    btn = [b for b in app.button if "Lancer" in b.label][0]
+    assert not btn.disabled
+    btn.click().run()
+
+    assert not app.exception
+    contenu = _texte(app)
+    assert "1 journée(s) contrôlée(s)" in contenu
+    assert "Relevé MTN MoMo" in contenu
+    assert "Relevé Orange Money" not in contenu
+
+    for vue in ["📊 Tableau de bord", "⚖️ Rapprochement", "⚠️ Anomalies & Écarts", "📑 Export Comptable Sage"]:
+        app.sidebar.radio[0].set_value(vue).run()
+        assert not app.exception
+
+
+def test_upload_avec_om_et_momo_combines():
+    """Les deux relevés (OM et MTN MoMo) peuvent toujours être importés ensemble."""
+    app = AppTest.from_file(str(RACINE / "app.py"), default_timeout=30).run()
+    app.sidebar.radio[0].set_value("📥 Importation & Données").run()
+
+    app.file_uploader(key="upload_encaissements").upload(
+        "journal_15-05.xlsx", _journal_mixte_bytes()
+    ).run()
+    app.file_uploader(key="upload_om").upload(
+        "releve_om.xlsx", _releve_om_bytes()
+    ).run()
+    app.file_uploader(key="upload_momo").upload(
+        "releve_momo.xlsx", _releve_momo_bytes()
+    ).run()
+
+    btn = [b for b in app.button if "Lancer" in b.label][0]
+    assert not btn.disabled
+    btn.click().run()
+
+    assert not app.exception
+    contenu = _texte(app)
+    assert "1 journée(s) contrôlée(s)" in contenu
+    assert "Relevé Orange Money" in contenu
+    assert "Relevé MTN MoMo" in contenu
+

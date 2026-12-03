@@ -417,4 +417,105 @@ def test_inversion_operateur_avec_decalage_date(tmp_path):
     assert "décalage de 2 jours" in obs
 
 
+def test_aucun_releve_fourni_leve_erreur():
+    """Au moins un relevé (OM ou MoMo) est exigé pour lancer le contrôle."""
+    with pytest.raises(ValueError, match="Au moins un relevé"):
+        ControleMensuel().run(lire(JOURNAUX[0]))
+
+
+def test_rapprochement_momo_seul_sans_releve_om(tmp_path):
+    """Un contrôle avec uniquement un relevé MoMo fonctionne sans relevé OM."""
+    from openpyxl import Workbook
+    from config.matching_config import MatchStatus
+    from src.models import LotImport, Periode, TransactionOM, MODE_MTN_MOMO
+    from src.readers.om_reader import LectureOM
+
+    chemin_j = tmp_path / "encaissement_21-05-2026.xlsx"
+    wb_j = Workbook()
+    ws_j = wb_j.active
+    ws_j["B1"] = "Journal des encaissements\nPériode du 21/05/2026 au 21/05/2026\nHOTEL EXEMPLE SA"
+    ws_j.append([])
+    ws_j.append(["Mouvement", "Total", "Orange Money", "MTN Mobile Money"])
+    ws_j.append(["Réservation N°4001 ALICE Arrhes", 25000, 25000, None])
+    ws_j.append(["Réservation N°4002 BOB Arrhes", 35000, None, 35000])
+    ws_j.append(["TOTAL PERIODE *", 60000, 25000, 35000])
+    wb_j.save(chemin_j)
+
+    lot_momo = LotImport()
+    lot_momo.retenues.append(
+        TransactionOM(
+            numero=1,
+            date_operation=date(2026, 5, 21),
+            reference="MOMO-260521100000-1",
+            service="Payment",
+            statut="Successful",
+            compte_agent="83588336",
+            credit=Decimal("35000"),
+            libelle_compte="BOB",
+            operateur=MODE_MTN_MOMO,
+        )
+    )
+    releve_momo = LectureOM(
+        lot=lot_momo,
+        periode_declaree=Periode(date(2026, 5, 1), date(2026, 5, 31)),
+    )
+
+    lecture_j = EncaissementsReader(chemin_j).read()
+    resultat = ControleMensuel().run([lecture_j], releve_momo=releve_momo)
+
+    assert resultat.periode == Periode(date(2026, 5, 1), date(2026, 5, 31))
+    assert resultat.nb_journees_deposees == 1
+    jour = resultat.journees[0]
+    assert len(jour.appariements) == 1
+    assert jour.appariements[0].statut == MatchStatus.CONFORME
+    assert jour.total_rapproche == Decimal("35000")
+    assert len(jour.arrhes_sans_om) == 0
+    assert jour.invariant_respecte()
+    assert resultat.export_possible
+
+
+def test_rapprochement_om_seul_ignore_lignes_momo_du_journal(tmp_path):
+    """Quand seul le relevé OM est fourni, les lignes MoMo du journal restent hors périmètre."""
+    from openpyxl import Workbook
+    from config.matching_config import MatchStatus
+    from src.models import LotImport, TransactionOM, MODE_ORANGE_MONEY
+    from src.readers.om_reader import LectureOM
+
+    chemin_j = tmp_path / "encaissement_22-05-2026.xlsx"
+    wb_j = Workbook()
+    ws_j = wb_j.active
+    ws_j["B1"] = "Journal des encaissements\nPériode du 22/05/2026 au 22/05/2026\nHOTEL EXEMPLE SA"
+    ws_j.append([])
+    ws_j.append(["Mouvement", "Total", "Orange Money", "MTN Mobile Money"])
+    ws_j.append(["Réservation N°4003 ALICE Arrhes", 25000, 25000, None])
+    ws_j.append(["Réservation N°4004 BOB Arrhes", 35000, None, 35000])
+    ws_j.append(["TOTAL PERIODE *", 60000, 25000, 35000])
+    wb_j.save(chemin_j)
+
+    lot_om = LotImport()
+    lot_om.retenues.append(
+        TransactionOM(
+            numero=1,
+            date_operation=date(2026, 5, 22),
+            reference="MP260522.1000.A00001",
+            service="Merchant Payment",
+            statut="Succès",
+            compte_agent="656000001",
+            credit=Decimal("25000"),
+            operateur=MODE_ORANGE_MONEY,
+        )
+    )
+    releve_om = LectureOM(lot=lot_om)
+
+    lecture_j = EncaissementsReader(chemin_j).read()
+    resultat = ControleMensuel().run([lecture_j], releve_om)
+
+    jour = resultat.journees[0]
+    assert len(jour.appariements) == 1
+    assert jour.appariements[0].statut == MatchStatus.CONFORME
+    assert jour.total_rapproche == Decimal("25000")
+    assert len(jour.arrhes_sans_om) == 0
+    assert resultat.export_possible
+
+
 

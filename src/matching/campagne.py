@@ -129,21 +129,26 @@ class ControleMensuel:
     def run(
         self,
         lectures: Sequence[LectureEncaissements],
-        releve: LectureOM,
+        releve: Optional[LectureOM] = None,
         releve_momo: Optional[LectureOM] = None,
     ) -> ResultatMensuel:
         if not lectures:
             raise ValueError("Aucun journal des encaissements déposé.")
+        if releve is None and releve_momo is None:
+            raise ValueError("Au moins un relevé (Orange Money ou MTN MoMo) doit être fourni.")
 
         # Rassembler toutes les transactions des relevés fournis
-        all_releve_transactions: list[TransactionOM] = list(releve.transactions)
-        transactions_valides: list[TransactionOM] = [
-            t for t in releve.transactions if t.est_encaissement_client
-        ]
+        all_releve_transactions: list[TransactionOM] = []
+        transactions_valides: list[TransactionOM] = []
+        if releve is not None:
+            all_releve_transactions.extend(releve.transactions)
+            transactions_valides.extend(
+                t for t in releve.transactions if t.est_encaissement_client
+            )
         if releve_momo is not None:
             all_releve_transactions.extend(releve_momo.transactions)
             transactions_valides.extend(
-                [t for t in releve_momo.transactions if t.est_encaissement_client]
+                t for t in releve_momo.transactions if t.est_encaissement_client
             )
 
         jours_du_releve = {t.date_operation for t in transactions_valides if t.date_operation}
@@ -176,9 +181,10 @@ class ControleMensuel:
             if jour not in jours_du_releve:
                 resultat.hors_releve.append(jour)
 
-        # 2. Préparation des flux et des lignes de journal
+        # 2. Préparation des flux et des lignes de journal (bornées aux opérateurs importés)
         lignes_par_jour: dict[date, list[LigneJournal]] = {
-            jour: list(par_jour[jour].lignes_orange_money) for jour in par_jour
+            jour: self._lignes_dans_perimetre(par_jour[jour].lignes_orange_money, releve, releve_momo)
+            for jour in par_jour
         }
         tx_par_jour: dict[date, list[TransactionOM]] = {
             jour: [t for t in transactions_valides if t.date_operation == jour]
@@ -316,7 +322,9 @@ class ControleMensuel:
         # 5. Assemblage des résultats journaliers
         for jour in sorted(par_jour):
             lecture = par_jour[jour]
-            lignes_initiales = lecture.lignes_orange_money
+            lignes_initiales = self._lignes_dans_perimetre(
+                lecture.lignes_orange_money, releve, releve_momo
+            )
             tx_initiales = [t for t in all_releve_transactions if t.date_operation == jour]
             tx_valides_jour = [t for t in tx_initiales if t.est_encaissement_client]
 
@@ -391,16 +399,37 @@ class ControleMensuel:
         return par_jour
 
     @staticmethod
+    def _lignes_dans_perimetre(
+        lignes: Iterable[LigneJournal],
+        releve: Optional[LectureOM],
+        releve_momo: Optional[LectureOM],
+    ) -> list[LigneJournal]:
+        """Ne retient que les écritures du journal correspondant aux relevés importés."""
+        inclure_om = releve is not None
+        inclure_momo = releve_momo is not None
+        return [
+            ligne
+            for ligne in lignes
+            if (inclure_om and ligne.est_orange_money) or (inclure_momo and ligne.est_momo)
+        ]
+
+    @staticmethod
     def _periode(
         lectures: Sequence[LectureEncaissements],
-        releve: LectureOM,
+        releve: Optional[LectureOM] = None,
         releve_momo: Optional[LectureOM] = None,
     ) -> Periode:
-        """Le relevé annonce le mois ; à défaut, l'étendue des journaux déposés."""
-        if releve.periode_declaree:
-            return releve.periode_declaree
-        if releve_momo and releve_momo.periode_declaree:
-            return releve_momo.periode_declaree
+        """Les relevés annoncent le mois ; à défaut, l'étendue des journaux déposés."""
+        periodes = [
+            r.periode_declaree
+            for r in (releve, releve_momo)
+            if r is not None and r.periode_declaree is not None
+        ]
+        if periodes:
+            return Periode(
+                min(p.debut for p in periodes),
+                max(p.fin for p in periodes),
+            )
         jours_debut = [lecture.periode.debut for lecture in lectures]
         jours_fin = [lecture.periode.fin for lecture in lectures]
         return Periode(min(jours_debut), max(jours_fin))
